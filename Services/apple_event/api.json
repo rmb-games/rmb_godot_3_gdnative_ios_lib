@@ -1,0 +1,9 @@
+{
+  "class": "GodotAppleEvent",
+  "methods": {
+    "get_last_event_url": 0
+  },
+  "signals": {
+    "event_open_url": [["url", "string"]]
+  }
+}

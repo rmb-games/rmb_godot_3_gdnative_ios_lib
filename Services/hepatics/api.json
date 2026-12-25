@@ -1,0 +1,12 @@
+{
+  "class": "GodotIOSHepatic",
+  "methods": {
+    "play": 2,
+    "restart": 0,
+    "is_supported": 0
+  },
+  "signals": {
+    "drop": [],
+    "failed": [["error", "string"]]
+  }
+}

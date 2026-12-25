@@ -1,0 +1,11 @@
+{
+  "class": "RateMe",
+  "methods": {
+    "showRateMe": 0,
+    "is_supported": 0
+  },
+  "signals": {
+    "finished": [],
+    "failed": [["error", "string"]]
+  }
+}
