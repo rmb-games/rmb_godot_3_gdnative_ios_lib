@@ -5,7 +5,7 @@ on:
   workflow_dispatch:
     inputs:
       runner:
-        description: macOS build host (both produce arm64 binaries)
+        description: macOS build host for iOS and universal simulator binaries
         type: choice
         default: macos-26-intel
         options:
@@ -16,13 +16,13 @@ permissions:
   contents: read
 
 concurrency:
-  group: ios-${{ github.ref }}
+  group: ios-${{ github.ref }}-${{ inputs.runner || 'macos-26-intel' }}
   cancel-in-progress: true
 
 jobs:
   build:
     runs-on: ${{ inputs.runner || 'macos-26-intel' }}
-    timeout-minutes: 45
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
         with:

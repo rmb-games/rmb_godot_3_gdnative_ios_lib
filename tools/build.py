@@ -27,6 +27,7 @@ PRODUCTS = {
     "firebase_cloud_message": ["FirebaseCore", "FirebaseMessaging"],
 }
 SYMBOLS = ("gdnative_init", "nativescript_init", "gdnative_terminate")
+ARCHS = {"iphoneos": ["arm64"], "iphonesimulator": ["arm64", "x86_64"]}
 
 
 def run(*cmd, cwd=ROOT, capture=False):
@@ -178,13 +179,15 @@ def check_package(work, dist, lib, archives):
     for (platform, sdk), archive in zip([("device", "iphoneos"), ("simulator", "iphonesimulator")], archives):
         entry = variants[platform]
         binary = bundle / entry["LibraryIdentifier"] / entry["LibraryPath"]
-        if (entry["SupportedArchitectures"] != ["arm64"] or entry["SupportedPlatform"] != "ios"
+        if (sorted(entry["SupportedArchitectures"]) != ARCHS[sdk] or entry["SupportedPlatform"] != "ios"
                 or binary.read_bytes() != archive.read_bytes()):
             raise ValueError(f"Incorrect archive in {lib} ({platform})")
         # Attribution is usable on its own. Prove that its packaged slice does not
         # depend on any other plugin, Swift package or Godot engine source.
-        if lib == "ad_service":
-            target = "arm64-apple-ios" + META["ios"]["deployment_target"]
+        if lib != "ad_service":
+            continue
+        for arch in ARCHS[sdk]:
+            target = arch + "-apple-ios" + META["ios"]["deployment_target"]
             if platform == "simulator":
                 target += "-simulator"
             sysroot = run("xcrun", "--sdk", sdk, "--show-sdk-path", capture=True).strip()
@@ -194,7 +197,22 @@ def check_package(work, dist, lib, archives):
                 "standalone.cpp", "-o", "standalone.o", cwd=work)
             run("xcrun", "swiftc", "-target", target, "-sdk", sysroot, "-parse-as-library",
                 "LinkSwift.swift", "standalone.o", binary, "-Xlinker", "-ObjC", "-framework",
-                "AdServices", "-framework", "CoreFoundation", "-lc++", "-o", "standalone-" + sdk, cwd=work)
+                "AdServices", "-framework", "CoreFoundation", "-lc++", "-o", f"standalone-{sdk}-{arch}", cwd=work)
+
+
+def archive_slice(intermediates, output, lib, arch):
+    objects = sorted((intermediates / f"{lib}.build/Objects-normal" / arch).glob("*.o"))
+    if len(objects) < 2:
+        raise ValueError(f"Missing Swift or Objective-C objects for {lib} ({arch}): {objects}")
+    archive = output / arch / f"lib{lib}.a"
+    archive.parent.mkdir(exist_ok=True)
+    run("xcrun", "libtool", "-static", "-o", archive, *objects)
+    actual = run("xcrun", "ar", "-t", archive, capture=True).splitlines()
+    members = [name for name in actual if not name.startswith("__.SYMDEF")]
+    if sorted(members) != sorted(obj.name for obj in objects):
+        raise ValueError(f"Unexpected archive members in {archive}: {members}")
+    print(f"{lib} ({output.name}, {arch}): {members}", flush=True)
+    return archive
 
 
 def archive_services(work, sdk):
@@ -205,16 +223,12 @@ def archive_services(work, sdk):
     output = work / "standalone" / configuration
     output.mkdir(parents=True)
     for lib in LIBS:
-        objects = sorted((intermediates / f"{lib}.build/Objects-normal/arm64").glob("*.o"))
-        if len(objects) < 2:
-            raise ValueError(f"Missing Swift or Objective-C objects for {lib} ({sdk}): {objects}")
+        slices = [archive_slice(intermediates, output, lib, arch) for arch in ARCHS[sdk]]
         archive = output / f"lib{lib}.a"
-        run("xcrun", "libtool", "-static", "-o", archive, *objects)
-        actual = run("xcrun", "ar", "-t", archive, capture=True).splitlines()
-        members = [name for name in actual if not name.startswith("__.SYMDEF")]
-        if sorted(members) != sorted(obj.name for obj in objects):
-            raise ValueError(f"Unexpected archive members in {archive}: {members}")
-        print(f"{lib} ({sdk}): {members}", flush=True)
+        if len(slices) == 1:
+            shutil.copy2(slices[0], archive)
+        else:
+            run("xcrun", "lipo", "-create", *slices, "-output", archive)
     return output
 
 
@@ -231,19 +245,20 @@ def build(work, dist, headers):
         options = ["-quiet", "-project", "RMB.xcodeproj", "-configuration", "Release",
                    "-destination", f"generic/platform={destination}",
                    "-derivedDataPath", work / "DerivedData", "CODE_SIGNING_ALLOWED=NO",
-                   "ONLY_ACTIVE_ARCH=NO", "ARCHS=arm64"]
+                   "ONLY_ACTIVE_ARCH=NO", "ARCHS=" + " ".join(ARCHS[sdk])]
         run("xcodebuild", "-scheme", "Services", *options, "build", cwd=work)
         products[sdk] = archive_services(work, sdk)
         run("xcodebuild", "-scheme", "RMB", *options, "build", cwd=work)
     (dist / "xcframeworks").mkdir(exist_ok=True)
     for lib in LIBS:
         archives = [folder / f"lib{lib}.a" for folder in products.values()]
-        for archive in archives:
-            run("xcrun", "lipo", "-verify_arch", "arm64", archive)
-            symbols = set(run("xcrun", "nm", "-gjU", archive, capture=True).splitlines())
-            for suffix in SYMBOLS:
-                if f"_rmb_{lib}_{suffix}" not in symbols:
-                    raise ValueError(f"Missing exported symbol: {archive} {suffix}")
+        for sdk, archive in zip(products, archives):
+            run("xcrun", "lipo", archive, "-verify_arch", *ARCHS[sdk])
+            for arch in ARCHS[sdk]:
+                symbols = set(run("xcrun", "nm", "-arch", arch, "-gjU", archive, capture=True).splitlines())
+                for suffix in SYMBOLS:
+                    if f"_rmb_{lib}_{suffix}" not in symbols:
+                        raise ValueError(f"Missing exported symbol: {archive} {arch} {suffix}")
         shutil.copy2(archives[0], dist / "godot/bin/rmb_ios" / lib)
         run("xcodebuild", "-create-xcframework", "-library", archives[0], "-library", archives[1],
             "-output", dist / "xcframeworks" / f"{lib}.xcframework")
