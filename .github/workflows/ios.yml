@@ -4,6 +4,10 @@ on:
     branches: [main]
   workflow_dispatch:
     inputs:
+      library:
+        description: Optional service ID to compile and package alone
+        type: string
+        required: false
       runner:
         description: macOS build host for iOS and universal simulator binaries
         type: choice
@@ -37,10 +41,23 @@ jobs:
           unzip -q xcodegen.zip
           echo "$RUNNER_TEMP/xcodegen/bin" >> "$GITHUB_PATH"
           ./xcodegen/bin/xcodegen --version
-      - name: Build, link and check exported symbols
-        run: python3 tools/build.py
+      - name: Build iOS libraries
+        id: package
+        env:
+          LIBRARY: ${{ inputs.library }}
+        run: |
+          if [[ "$GITHUB_EVENT_NAME" == push ]]; then
+            LIBRARY="$(git log -1 --format='%(trailers:key=Build-iOS-Library,valueonly)')"
+          fi
+          if [[ -n "$LIBRARY" ]]; then
+            python3 tools/build.py --library "$LIBRARY"
+            echo "name=RMB-GDNative-iOS-$LIBRARY" >> "$GITHUB_OUTPUT"
+          else
+            python3 tools/build.py
+            echo "name=RMB-GDNative-iOS" >> "$GITHUB_OUTPUT"
+          fi
       - uses: actions/upload-artifact@v4
         with:
-          name: RMB-GDNative-iOS
+          name: ${{ steps.package.outputs.name }}
           path: dist/
           if-no-files-found: error

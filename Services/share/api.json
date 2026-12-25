@@ -1,0 +1,11 @@
+{
+  "class": "AppShareDialog",
+  "methods": {
+    "share_image": 4,
+    "share_text": 3,
+    "is_supported": 0
+  },
+  "signals": {
+    "failed": [["operation", "string"], ["error", "string"]]
+  }
+}

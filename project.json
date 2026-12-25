@@ -13,7 +13,7 @@
     "libraries": [
       "rate_me", "hepatics", "store_kit_2", "amplitude", "firebase_core",
       "firebase_analitics", "firebase_crashlitics", "firebase_cloud_message",
-      "apn", "apphud", "apple_event", "spotlight", "ad_service"
+      "apn", "apphud", "apple_event", "spotlight", "ad_service", "share"
     ]
   }
 }

@@ -121,7 +121,7 @@ def dependencies(products):
              "product": product, "link": True} for product in sorted(set(products))]
 
 
-def prepare(work, dist, headers):
+def prepare(work, dist, headers, archive_only=False):
     targets, contracts = {}, {}
     for lib in LIBS:
         contracts[lib] = generate(lib, work, dist)
@@ -140,7 +140,19 @@ def prepare(work, dist, headers):
         raise ValueError("Duplicate GDNative class or library")
     write(dist / "contracts.json", json.dumps(contracts, indent=2) + "\n")
     write(dist / "packages.json", json.dumps({"packages": PACKAGES, "products": PRODUCTS}, indent=2) + "\n")
-    # Resolve SDK symbols together, including all 13 statically linked entry points.
+    spec = {"name": "RMB", "packages": PACKAGES, "targets": targets,
+            "settings": {"SWIFT_VERSION": "5.0", "CLANG_ENABLE_OBJC_ARC": "YES",
+                         "IPHONEOS_DEPLOYMENT_TARGET": META["ios"]["deployment_target"]},
+            "schemes": {"Services": {"build": {"targets": {lib: "all" for lib in LIBS}}}}}
+    if not archive_only:
+        add_link_check(spec, work, dist)
+    write(work / "project.json", json.dumps(spec, indent=2))
+    print(f'{len(contracts)} libraries, {sum(len(c["methods"]) for c in contracts.values())} methods, '
+          f'{sum(len(c["signals"]) for c in contracts.values())} signals', flush=True)
+
+
+def add_link_check(spec, work, dist):
+    # Resolve all statically linked entry points and SDK symbols together.
     calls = "".join(f"extern void rmb_{lib}_{s}(void *);\n" for lib in LIBS for s in SYMBOLS)
     refs = ",\n".join(f"    rmb_{lib}_{s}" for lib in LIBS for s in SYMBOLS)
     write(work / "link.m", calls + "void (*volatile entries[])(void *) = {\n" + refs +
@@ -153,7 +165,7 @@ def prepare(work, dist, headers):
     archive_paths = " ".join(
         f'"$(SRCROOT)/standalone/$(CONFIGURATION)$(EFFECTIVE_PLATFORM_NAME)/lib{lib}.a"'
         for lib in LIBS)
-    targets["LinkCheck"] = {
+    spec["targets"]["LinkCheck"] = {
         "platform": "iOS", "type": "application",
         "sources": [{"path": filename} for filename in
                     ("link.m", "LinkSwift.swift", "Registry.cpp", str(ROOT / "Host"),
@@ -162,14 +174,7 @@ def prepare(work, dist, headers):
                      "OTHER_LDFLAGS": "$(inherited) -ObjC " + archive_paths, "DEAD_CODE_STRIPPING": "NO"},
         "dependencies": dependencies(p for products in PRODUCTS.values() for p in products),
     }
-    spec = {"name": "RMB", "packages": PACKAGES, "targets": targets,
-            "settings": {"SWIFT_VERSION": "5.0", "CLANG_ENABLE_OBJC_ARC": "YES",
-                         "IPHONEOS_DEPLOYMENT_TARGET": META["ios"]["deployment_target"]},
-            "schemes": {"Services": {"build": {"targets": {lib: "all" for lib in LIBS}}},
-                        "RMB": {"build": {"targets": {"LinkCheck": "all"}}}}}
-    write(work / "project.json", json.dumps(spec, indent=2))
-    print(f'{len(contracts)} libraries, {sum(len(c["methods"]) for c in contracts.values())} methods, '
-          f'{sum(len(c["signals"]) for c in contracts.values())} signals', flush=True)
+    spec["schemes"]["RMB"] = {"build": {"targets": {"LinkCheck": "all"}}}
 
 
 def check_package(work, dist, lib, archives):
@@ -184,6 +189,12 @@ def check_package(work, dist, lib, archives):
         if (sorted(entry["SupportedArchitectures"]) != ARCHS[sdk] or entry["SupportedPlatform"] != "ios"
                 or binary.read_bytes() != archive.read_bytes()):
             raise ValueError(f"Incorrect archive in {lib} ({platform})")
+        run("xcrun", "lipo", archive, "-verify_arch", *ARCHS[sdk])
+        for arch in ARCHS[sdk]:
+            symbols = set(run("xcrun", "nm", "-arch", arch, "-gjU", archive, capture=True).splitlines())
+            for suffix in SYMBOLS:
+                if f"_rmb_{lib}_{suffix}" not in symbols:
+                    raise ValueError(f"Missing exported symbol: {archive} {arch} {suffix}")
         # Attribution is usable on its own. Prove that its packaged slice does not
         # depend on any other plugin, Swift package or Godot engine source.
         if lib != "ad_service":
@@ -234,7 +245,7 @@ def archive_services(work, sdk):
     return output
 
 
-def build(work, dist, headers):
+def build(work, dist, headers, archive_only=False):
     revision = META["compatibility"]["headers"]
     if not headers.exists():
         run("git", "clone", "--no-checkout", "https://github.com/godotengine/godot-headers.git", headers)
@@ -250,25 +261,21 @@ def build(work, dist, headers):
                    "ONLY_ACTIVE_ARCH=NO", "ARCHS=" + " ".join(ARCHS[sdk])]
         run("xcodebuild", "-scheme", "Services", *options, "build", cwd=work)
         products[sdk] = archive_services(work, sdk)
-        run("xcodebuild", "-scheme", "RMB", *options, "build", cwd=work)
+        if not archive_only:
+            run("xcodebuild", "-scheme", "RMB", *options, "build", cwd=work)
     (dist / "xcframeworks").mkdir(exist_ok=True)
     for lib in LIBS:
         archives = [folder / f"lib{lib}.a" for folder in products.values()]
-        for sdk, archive in zip(products, archives):
-            run("xcrun", "lipo", archive, "-verify_arch", *ARCHS[sdk])
-            for arch in ARCHS[sdk]:
-                symbols = set(run("xcrun", "nm", "-arch", arch, "-gjU", archive, capture=True).splitlines())
-                for suffix in SYMBOLS:
-                    if f"_rmb_{lib}_{suffix}" not in symbols:
-                        raise ValueError(f"Missing exported symbol: {archive} {arch} {suffix}")
         shutil.copy2(archives[0], dist / "godot" / GODOT_BIN / lib)
         run("xcodebuild", "-create-xcframework", "-library", archives[0], "-library", archives[1],
             "-output", dist / "xcframeworks" / f"{lib}.xcframework")
-        check_package(work, dist, lib, archives)
+        if not archive_only:
+            check_package(work, dist, lib, archives)
     lock = work / "RMB.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved"
     if lock.is_file():
         shutil.copy2(lock, dist)
-    shutil.copytree(ROOT / "Host", dist / "host", dirs_exist_ok=True)
+    if set(LIBS).intersection({"apple_event", "apn", "firebase_cloud_message", "firebase_crashlitics"}):
+        shutil.copytree(ROOT / "Host", dist / "host", dirs_exist_ok=True)
     shutil.copy2(ROOT / "README.md", dist)
     sums = "".join(f"{hashlib.sha256(path.read_bytes()).hexdigest()}  {path.relative_to(dist)}\n"
                    for path in sorted(dist.rglob("*")) if path.is_file() and path.name != "SHA256SUMS")
@@ -278,10 +285,17 @@ def build(work, dist, headers):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--prepare-only", action="store_true")
+    parser.add_argument("--library", choices=LIBS, help="Package one service without the link-check app")
     parser.add_argument("--work", type=Path, default=ROOT / ".build")
     parser.add_argument("--output", type=Path, default=ROOT / "dist")
     parser.add_argument("--headers", type=Path)
     args = parser.parse_args()
+    archive_only = args.library is not None
+    if archive_only:
+        LIBS = [args.library]
+        PRODUCTS = {lib: products for lib, products in PRODUCTS.items() if lib in LIBS}
+        needed = {d["package"] for d in dependencies(PRODUCTS.get(args.library, []))}
+        PACKAGES = {key: value for key, value in PACKAGES.items() if key in needed}
     args.work.mkdir(exist_ok=True, parents=True)
     work = Path(tempfile.mkdtemp(prefix="ios-", dir=args.work.resolve()))
     headers = (args.headers or args.work / "godot-headers").resolve()
@@ -289,8 +303,8 @@ if __name__ == "__main__":
     if dist.exists() and any(dist.iterdir()):
         parser.error("Choose an empty output directory")
     staged = work / "package"
-    prepare(work, staged, headers)
+    prepare(work, staged, headers, archive_only)
     if not args.prepare_only:
-        build(work, staged, headers)
+        build(work, staged, headers, archive_only)
     shutil.copytree(staged, dist, dirs_exist_ok=True)
     print(f"Generated files: {work}\nDistribution: {dist}")
