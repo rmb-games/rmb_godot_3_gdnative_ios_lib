@@ -1,0 +1,19 @@
+{
+  "schema_version": 1,
+  "id": "rmb_ios_libs",
+  "kind": "godot-ios-libraries",
+  "compatibility": {
+    "godot_major": 3,
+    "godot_version": "3.6.3",
+    "abi": "GDNative",
+    "headers": "10b5e310edb493de6fcd302a6c27baedec880193"
+  },
+  "ios": {
+    "deployment_target": "16.0",
+    "libraries": [
+      "rate_me", "hepatics", "store_kit_2", "amplitude", "firebase_core",
+      "firebase_analitics", "firebase_crashlitics", "firebase_cloud_message",
+      "apn", "apphud", "apple_event", "spotlight", "ad_service"
+    ]
+  }
+}

@@ -1,0 +1,9 @@
+/.build/
+/dist/
+*.xcuserstate
+xcuserdata/
+.DS_Store
+*.p12
+*.mobileprovision
+GoogleService-Info.plist
+__pycache__/

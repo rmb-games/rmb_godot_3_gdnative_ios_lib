@@ -1,0 +1,5 @@
+{
+  "class": "AdService",
+  "methods": {"request_attribution": 0},
+  "signals": {"attribution_completed": [["result", "dictionary"]]}
+}
