@@ -13,6 +13,7 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 META = json.loads((ROOT / "project.json").read_text(encoding="utf-8"))
 LIBS = META["ios"]["libraries"]
+GODOT_BIN = "bin/ios"
 PACKAGES = {
     "Firebase": {"url": "https://github.com/firebase/firebase-ios-sdk.git", "exactVersion": "13.2.0"},
     "Amplitude": {"url": "https://github.com/amplitude/Amplitude-Swift.git", "exactVersion": "1.20.0"},
@@ -76,7 +77,8 @@ def generate(lib, work, dist):
 #define RMB_JSON @{literal}
 #include "NativeScript.h"
 ''')
-    folder = dist / "godot/bin/rmb_ios" / lib
+    folder = dist / "godot" / GODOT_BIN / lib
+    resource = f"res://{GODOT_BIN}/{lib}"
     write(folder / f"{lib}.gdnlib", f'''[general]
 singleton=false
 load_once=true
@@ -84,11 +86,11 @@ symbol_prefix="{prefix}"
 reloadable=false
 
 [entry]
-iOS="res://bin/rmb_ios/{lib}/lib{lib}.a"
+iOS="{resource}/lib{lib}.a"
 ''')
     write(folder / f"{lib}.gdns", f'''[gd_resource type="NativeScript" load_steps=2 format=2]
 
-[ext_resource path="res://bin/rmb_ios/{lib}/{lib}.gdnlib" type="GDNativeLibrary" id=1]
+[ext_resource path="{resource}/{lib}.gdnlib" type="GDNativeLibrary" id=1]
 
 [resource]
 class_name = "{api["class"]}"
@@ -259,7 +261,7 @@ def build(work, dist, headers):
                 for suffix in SYMBOLS:
                     if f"_rmb_{lib}_{suffix}" not in symbols:
                         raise ValueError(f"Missing exported symbol: {archive} {arch} {suffix}")
-        shutil.copy2(archives[0], dist / "godot/bin/rmb_ios" / lib)
+        shutil.copy2(archives[0], dist / "godot" / GODOT_BIN / lib)
         run("xcodebuild", "-create-xcframework", "-library", archives[0], "-library", archives[1],
             "-output", dist / "xcframeworks" / f"{lib}.xcframework")
         check_package(work, dist, lib, archives)
