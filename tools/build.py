@@ -112,8 +112,10 @@ struct Register {{ Register() {{ add_ios_init_callback(registerLibrary); }} }} s
 
 
 def dependencies(products):
+    # XcodeGen defaults to a target-order dependency for static libraries.
+    # Swift needs the product in the frameworks phase to import Clang module maps.
     return [{"package": next(k for k in PACKAGES if product.startswith(k)),
-             "product": product} for product in sorted(set(products))]
+             "product": product, "link": True} for product in sorted(set(products))]
 
 
 def prepare(work, dist, headers):
@@ -127,7 +129,7 @@ def prepare(work, dist, headers):
         targets[lib] = {
             "platform": "iOS", "type": "library.static",
             "sources": [{"path": str(path)} for path in sources],
-            "settings": {"HEADER_SEARCH_PATHS": [str(headers), str(ROOT / "Bridge")],
+            "settings": {"HEADER_SEARCH_PATHS": ["$(inherited)", str(headers), str(ROOT / "Bridge")],
                          "PRODUCT_MODULE_NAME": "RMB_" + lib},
             "dependencies": dependencies(PRODUCTS.get(lib, [])),
         }
