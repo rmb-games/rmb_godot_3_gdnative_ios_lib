@@ -1,0 +1,29 @@
+{
+  "class": "GodotStoreKit2",
+  "methods": {
+    "request_products": 1,
+    "request_purchased": 1,
+    "purchase_product": 2,
+    "restore_all": 0,
+    "store_sync": 0,
+    "request_region": 0,
+    "get_region": 0,
+    "purchase_deferred_force": 0,
+    "purchase_deferred_clear": 0,
+    "get_purchase_deferred": 0,
+    "get_screen_orientation": 0,
+    "init_store": 0,
+    "set_finished_transaction": 1,
+    "show_manage_subscriptions": 0,
+    "consume": 1
+  },
+  "signals": {
+    "update_products_list": [["list_products", "array"]],
+    "update_transaction_list": [["list_transactions", "array"]],
+    "purchased": [["err_code", "int"], ["error_text", "string"], ["transaction", "dictionary"]],
+    "store_sync_completed": [],
+    "purchase_deferred": [["sku", "string"]],
+    "update_region": [],
+    "operation_failed": [["operation", "string"], ["error", "string"]]
+  }
+}
