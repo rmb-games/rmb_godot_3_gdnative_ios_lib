@@ -1,0 +1,212 @@
+#!/usr/bin/env python3
+"""Generate the Godot resources and build unsigned, individually linkable iOS libraries."""
+import argparse
+import hashlib
+import json
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import tempfile
+
+ROOT = Path(__file__).resolve().parents[1]
+META = json.loads((ROOT / "project.json").read_text(encoding="utf-8"))
+LIBS = META["ios"]["libraries"]
+PACKAGES = {
+    "Firebase": {"url": "https://github.com/firebase/firebase-ios-sdk.git", "exactVersion": "13.2.0"},
+    "Amplitude": {"url": "https://github.com/amplitude/Amplitude-Swift.git", "exactVersion": "1.20.0"},
+    "Apphud": {"url": "https://github.com/apphud/ApphudSDK.git", "exactVersion": "4.7.3"},
+}
+PRODUCTS = {
+    "apphud": ["ApphudSDK"],
+    "amplitude": ["AmplitudeSwift", "ApphudSDK"],
+    "firebase_core": ["FirebaseCore"],
+    "firebase_analitics": ["FirebaseCore", "FirebaseAnalytics"],
+    "firebase_crashlitics": ["FirebaseCore", "FirebaseCrashlytics"],
+    "firebase_cloud_message": ["FirebaseCore", "FirebaseMessaging"],
+}
+SYMBOLS = ("gdnative_init", "nativescript_init", "gdnative_terminate")
+
+
+def run(*cmd, cwd=ROOT, capture=False):
+    return subprocess.run(cmd, check=True, cwd=cwd, text=True,
+                          stdout=subprocess.PIPE if capture else None).stdout
+
+
+def write(path, content):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(content, encoding="utf-8", newline="\n")
+
+
+def validate(lib, api, source):
+    def require(condition, key):
+        if not condition:
+            raise ValueError(f"{lib}: invalid {key}")
+
+    require(re.fullmatch(r"[a-z][a-z0-9_]*", lib), lib)
+    require(re.fullmatch(r"[A-Za-z]\w*", api["class"]), "class")
+    for selector in (f"@objc(RMB_{lib})", "@objc(initWithEmit:)", "@objc(call:args:)", "func close()"):
+        require(selector in source, selector)
+    for name, arity in api["methods"].items():
+        bounds = [arity, arity] if isinstance(arity, int) else arity
+        require(len(bounds) == 2 and 0 <= bounds[0] <= bounds[1], name)
+        require(f'"{name}"' in source or (lib == "firebase_crashlitics" and name == "try_call"), name)
+    for name, args in api["signals"].items():
+        require(len(args) <= 8, name)
+        for label, kind in args:
+            require(label and kind in ("int", "bool", "real", "string", "array", "dictionary"), name)
+    for name, prop in api.get("properties", {}).items():
+        require(prop["type"] == "int" and api["methods"][prop["get"]] == 0
+                and api["methods"][prop["set"]] == 1, name)
+
+
+def generate(lib, work, dist):
+    service = ROOT / "Services" / lib
+    api = json.loads((service / "api.json").read_text(encoding="utf-8"))
+    validate(lib, api, (service / "Service.swift").read_text(encoding="utf-8"))
+    prefix = f"rmb_{lib}_"
+    literal = json.dumps(json.dumps(api, separators=(",", ":")))
+    write(work / f"{lib}.m", f'''#define RMB_SERVICE RMB_{lib}
+#define RMB_INSTANCE RMBInstance_{lib}
+#define RMB_INIT {prefix}gdnative_init
+#define RMB_REGISTER {prefix}nativescript_init
+#define RMB_TERMINATE {prefix}gdnative_terminate
+#define RMB_JSON @{literal}
+#include "NativeScript.h"
+''')
+    folder = dist / "godot/bin/rmb_ios" / lib
+    write(folder / f"{lib}.gdnlib", f'''[general]
+singleton=false
+load_once=true
+symbol_prefix="{prefix}"
+reloadable=false
+
+[entry]
+iOS="res://bin/rmb_ios/{lib}/lib{lib}.a"
+''')
+    write(folder / f"{lib}.gdns", f'''[gd_resource type="NativeScript" load_steps=2 format=2]
+
+[ext_resource path="res://bin/rmb_ios/{lib}/{lib}.gdnlib" type="GDNativeLibrary" id=1]
+
+[resource]
+class_name = "{api["class"]}"
+library = ExtResource( 1 )
+''')
+    # A PCK-only host does not receive the symbol table emitted by the Godot iOS exporter.
+    exports = [prefix + symbol for symbol in SYMBOLS]
+    declarations = "".join(f'extern "C" void {symbol}(void *);\n' for symbol in exports)
+    registrations = "".join(
+        f'    register_dynamic_symbol(const_cast<char *>("{s}"), reinterpret_cast<void *>(&{s}));\n'
+        for s in exports)
+    write(dist / "host/registration" / f"{lib}.cpp", declarations + f'''
+extern void register_dynamic_symbol(char *, void *);
+extern void add_ios_init_callback(void (*)());
+namespace {{
+void registerLibrary() {{
+{registrations}}}
+struct Register {{ Register() {{ add_ios_init_callback(registerLibrary); }} }} startup;
+}}
+''')
+    return api
+
+
+def dependencies(products):
+    return [{"package": next(k for k in PACKAGES if product.startswith(k)),
+             "product": product} for product in sorted(set(products))]
+
+
+def prepare(work, dist, headers):
+    targets, contracts = {}, {}
+    for lib in LIBS:
+        contracts[lib] = generate(lib, work, dist)
+        sources = list((ROOT / "Services" / lib).glob("*.swift"))
+        if lib.startswith("firebase_") and lib != "firebase_core":
+            sources.append(ROOT / "Services/firebase_core/Configure.swift")
+        sources.append(work / f"{lib}.m")
+        targets[lib] = {
+            "platform": "iOS", "type": "library.static",
+            "sources": [{"path": str(path)} for path in sources],
+            "settings": {"HEADER_SEARCH_PATHS": [str(headers), str(ROOT / "Bridge")],
+                         "PRODUCT_MODULE_NAME": "RMB_" + lib},
+            "dependencies": dependencies(PRODUCTS.get(lib, [])),
+        }
+    if len(set(c["class"] for c in contracts.values())) != len(LIBS):
+        raise ValueError("Duplicate GDNative class or library")
+    write(dist / "contracts.json", json.dumps(contracts, indent=2) + "\n")
+    write(dist / "packages.json", json.dumps({"packages": PACKAGES, "products": PRODUCTS}, indent=2) + "\n")
+    # Resolve SDK symbols together, including all 13 statically linked entry points.
+    calls = "".join(f"extern void rmb_{lib}_{s}(void *);\n" for lib in LIBS for s in SYMBOLS)
+    refs = ",\n".join(f"    rmb_{lib}_{s}" for lib in LIBS for s in SYMBOLS)
+    write(work / "link.m", calls + "void (*volatile entries[])(void *) = {\n" + refs +
+          "\n};\nint main(void) { return entries[0] == 0; }\n")
+    targets["LinkCheck"] = {
+        "platform": "iOS", "type": "application",
+        "sources": [{"path": "link.m"}, {"path": str(ROOT / "Host")}],
+        "settings": {"GENERATE_INFOPLIST_FILE": "YES", "PRODUCT_BUNDLE_IDENTIFIER": "org.rmb.linkcheck",
+                     "OTHER_LDFLAGS": "$(inherited) -ObjC", "DEAD_CODE_STRIPPING": "NO"},
+        "dependencies": [{"target": lib} for lib in LIBS] +
+                        dependencies(p for products in PRODUCTS.values() for p in products),
+    }
+    spec = {"name": "RMB", "packages": PACKAGES, "targets": targets,
+            "settings": {"SWIFT_VERSION": "5.0", "CLANG_ENABLE_OBJC_ARC": "YES",
+                         "IPHONEOS_DEPLOYMENT_TARGET": META["ios"]["deployment_target"]},
+            "schemes": {"RMB": {"build": {"targets": {"LinkCheck": "all"}}}}}
+    write(work / "project.json", json.dumps(spec, indent=2))
+    print(f'{len(contracts)} libraries, {sum(len(c["methods"]) for c in contracts.values())} methods, '
+          f'{sum(len(c["signals"]) for c in contracts.values())} signals', flush=True)
+
+
+def build(work, dist, headers):
+    revision = META["compatibility"]["headers"]
+    if not headers.exists():
+        run("git", "clone", "--no-checkout", "https://github.com/godotengine/godot-headers.git", headers)
+        run("git", "checkout", "--detach", revision, cwd=headers)
+    if run("git", "rev-parse", "HEAD", cwd=headers, capture=True).strip() != revision:
+        raise ValueError("Wrong Godot headers revision")
+    run("xcodegen", "generate", "--spec", "project.json", cwd=work)
+    products = {}
+    for sdk, destination in (("iphoneos", "iOS"), ("iphonesimulator", "iOS Simulator")):
+        run("xcodebuild", "-quiet", "-project", "RMB.xcodeproj", "-scheme", "RMB",
+            "-configuration", "Release", "-destination", f"generic/platform={destination}",
+            "-derivedDataPath", work / "DerivedData", "CODE_SIGNING_ALLOWED=NO",
+            "ONLY_ACTIVE_ARCH=NO", "ARCHS=arm64", "build", cwd=work)
+        products[sdk] = work / "DerivedData/Build/Products" / f"Release-{sdk}"
+    (dist / "xcframeworks").mkdir(exist_ok=True)
+    for lib in LIBS:
+        archives = [folder / f"lib{lib}.a" for folder in products.values()]
+        for archive in archives:
+            run("xcrun", "lipo", "-verify_arch", "arm64", archive)
+            symbols = set(run("xcrun", "nm", "-gjU", archive, capture=True).splitlines())
+            for suffix in SYMBOLS:
+                if f"_rmb_{lib}_{suffix}" not in symbols:
+                    raise ValueError(f"Missing exported symbol: {archive} {suffix}")
+        shutil.copy2(archives[0], dist / "godot/bin/rmb_ios" / lib)
+        run("xcodebuild", "-create-xcframework", "-library", archives[0], "-library", archives[1],
+            "-output", dist / "xcframeworks" / f"{lib}.xcframework")
+    lock = work / "RMB.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved"
+    if lock.is_file():
+        shutil.copy2(lock, dist)
+    shutil.copytree(ROOT / "Host", dist / "host", dirs_exist_ok=True)
+    shutil.copy2(ROOT / "README.md", dist)
+    sums = "".join(f"{hashlib.sha256(path.read_bytes()).hexdigest()}  {path.relative_to(dist)}\n"
+                   for path in sorted(dist.rglob("*")) if path.is_file() and path.name != "SHA256SUMS")
+    write(dist / "SHA256SUMS", sums)
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--prepare-only", action="store_true")
+    parser.add_argument("--work", type=Path, default=ROOT / ".build")
+    parser.add_argument("--output", type=Path, default=ROOT / "dist")
+    parser.add_argument("--headers", type=Path)
+    args = parser.parse_args()
+    args.work.mkdir(exist_ok=True, parents=True)
+    work = Path(tempfile.mkdtemp(prefix="ios-", dir=args.work.resolve()))
+    headers = (args.headers or args.work / "godot-headers").resolve()
+    dist = args.output.resolve()
+    if dist.exists() and any(dist.iterdir()):
+        parser.error("Choose an empty output directory")
+    prepare(work, dist, headers)
+    if not args.prepare_only:
+        build(work, dist, headers)
+    print(f"Generated files: {work}\nDistribution: {dist}")

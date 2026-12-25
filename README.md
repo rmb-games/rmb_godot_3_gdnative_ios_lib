@@ -1,0 +1,51 @@
+# RMB GDNative для Godot 3.6.3 и iOS
+
+Пакет содержит 13 отдельных статических библиотек NativeScript. Для подключения к готовому шаблону Xcode достаточно артефакта **RMB-GDNative-iOS** из успешного запуска [iOS GDNative](https://github.com/rmb-games/rmb_godot_3_gdnative_ios_lib/actions/workflows/ios.yml). Исходники Godot и заголовки C++ в приложение добавлять не нужно.
+
+## Сборка
+
+На macOS с Xcode 26.6, XcodeGen, Git и Python 3.10+ выполните `python3 tools/build.py` из корня. Выходной каталог `dist` должен быть пустым. Для другой папки укажите `--output путь`. Заголовки C ABI скачиваются при сборке на фиксированной ревизии из [godot-headers](https://github.com/godotengine/godot-headers/tree/10b5e310edb493de6fcd302a6c27baedec880193). Для локальной копии используйте `--headers путь`.
+
+Сборка проверяет совместную линковку всех модулей с SDK в неподписанном приложении, arm64 и три точки входа каждого архива. Режим `--prepare-only` работает без Xcode и создаёт только проект сборки, контракты и ресурсы. Подписание и публикация приложения в сборку не входят.
+
+## Подключение к существующему Xcode-проекту с PCK
+
+1. Выберите сервисы. Скопируйте соответствующие папки из `godot/bin/rmb_ios` в `res://bin/rmb_ios`. Включите их .gdns и .gdnlib в PCK. Не переименовывайте пути. Пример загрузки в Godot 3 — `load("res://bin/rmb_ios/ad_service/ad_service.gdns").new()`. Сохраните один экземпляр Reference на время работы.
+2. Добавьте соответствующие `xcframeworks/*.xcframework` в **Link Binary With Libraries** с **Do Not Embed**. Внутри находятся arm64 для устройства и отдельный arm64 для симулятора. Для каждого выбранного сервиса включите `host/registration/<имя>.cpp` в **Compile Sources** приложения. Файлы заполняют таблицу символов готового движка. Включите `-ObjC`, Swift 5 и iOS 16+. Если Xcode ещё не использует Swift, добавьте пустой Swift-файл в целевой модуль приложения.
+3. Подключите Swift Packages из таблицы к целевому модулю приложения. Версии и продукты перечислены в `packages.json`. Они остаются зависимостями приложения. Исключите одновременную линковку прежних реализаций тех же сервисов. Для сборки только AdService пакеты не нужны.
+4. Для APNs, событий URL и уведомлений Firebase добавьте в приложение `host/RMBEvents.m` с заголовком `RMBEvents.h` и ARC. Проверьте раздел о делегатах ниже.
+5. Если Xcode-проект генерирует экспортёр Godot 3.6.3 для iOS, он уже подключает архив устройства из `res://` и создаёт регистрацию. В таком проекте пропустите повторную линковку XCFramework и файлов регистрации того же сервиса. Добавьте SDK и при необходимости RMBEvents вручную.
+
+## Модули и зависимости
+
+| Папка | Имя в игре | SDK или системная служба |
+|---|---|---|
+| rate_me | RateMe | StoreKit |
+| hepatics | GodotIOSHepatic | CoreHaptics, GameController |
+| store_kit_2 | GodotStoreKit2 | StoreKit 2 |
+| amplitude | GodotAmplitude | AmplitudeSwift 1.20.0 и ApphudSDK 4.7.3 |
+| firebase_core | GodotFirebaseCore | FirebaseCore 13.2.0 |
+| firebase_analitics | FirebaseAnalytics | FirebaseCore, FirebaseAnalytics 13.2.0 |
+| firebase_crashlitics | GodotFirebaseCrashlytics | FirebaseCore, FirebaseCrashlytics 13.2.0 |
+| firebase_cloud_message | FirebaseCloudMessaging | FirebaseCore, FirebaseMessaging 13.2.0 |
+| apn | APN | UserNotifications, Push Notifications |
+| apphud | GodotAppHud | ApphudSDK 4.7.3 |
+| apple_event | GodotAppleEvent | UIKit |
+| spotlight | Spotlight | CoreSpotlight, UniformTypeIdentifiers |
+| ad_service | AdService | AdServices |
+
+Методы и сигналы определены в `Services/<имя>/api.json` и собраны в `contracts.json` артефакта. Сохраняются регистр и исторические написания. GDNative создаёт экземпляры Reference. Вызов через `Engine.get_singleton` требует прежней регистрации движка. В проектах, где её нет, используйте загрузку через .gdns или менеджер плагинов с таким резервным путём.
+
+## Атрибуция Apple Ads
+
+Подключите сигнал `attribution_completed(result)` перед вызовом `request_attribution()`. Параллельные вызовы объединяются. При `status == "attributed"` поле `campaignId` содержит строку с идентификатором кампании, пустую при отсутствии ID. Значение `unattributed` означает, что Apple не подтвердила атрибуцию. При `error` доступен код `reason`. Сетевую ошибку и тестовый ответ не следует сохранять как источник установки.
+
+Токен запрашивается в фоне и отправляется только на [сервер Apple](https://developer.apple.com/documentation/adservices/aaattribution/attributiontoken%28%29). В Godot он не передаётся. Максимум три попытки с интервалом пять секунд при 404, 5xx и сетевых ошибках. Имя кампании можно сопоставить с ID в отчётах Apple Ads.
+
+## Делегаты и конфигурация
+
+- RMBEvents подключается к реестрам приложения и сцен Godot 3.6.3. Существующие методы делегатов сохраняются. Если хост уже обрабатывает события, передавайте их один раз через методы RMBEvents на главном потоке. Существующий делегат Messaging передаёт обновления токена через `messagingToken:`. При собственной обработке UNUserNotificationCenter передавайте сообщения через `received:` и `tapped:`. Для уведомлений включите Push Notifications, при необходимости Background Modes → Remote notifications и настройте APNs.
+- Включите соответствующий Bundle ID файл GoogleService-Info.plist в приложение. При ручной передаче APNs используйте `FirebaseAppDelegateProxyEnabled = NO`. Для совместимости с FCM registration token оставьте `FirebaseMessagingInstallationIdEnabled` выключенным. Настройте выгрузку dSYM для Crashlytics. Секреты и настройки приложения не входят в пакет.
+- Метод `setup_print_handler` принимает строки от `[RMBEvents logLine:]`. У GDNative нет API глобального перехвата вывода движка. Прямой вызов `log` доступен независимо от хоста. Game Center в FirebaseCore возвращает прежний ERR_UNAVAILABLE без FirebaseAuth.
+- При покупке через StoreKit 2 запускайте Apphud в режиме наблюдателя и назначьте одного владельца завершения транзакций. Проверьте покупки, восстановление, отложенные платежи и смену аккаунта в Sandbox. Уведомление RateMe.finished означает передачу запроса системе. Решение о показе окна принимает StoreKit.
+- Для отката восстановите предыдущие PCK и набор библиотек приложения вместе, исключив из сборки соответствующие файлы регистрации.

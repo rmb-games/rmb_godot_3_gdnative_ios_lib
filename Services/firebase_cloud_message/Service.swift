@@ -19,6 +19,11 @@ final class CloudMessagingService: NSObject, MessagingDelegate {
         super.init()
         RMBFirebase.configureFromBundle()
 
+        // A host that already owns Messaging.delegate forwards token rotations here.
+        observe("RMBFCMToken") { service, value in
+            guard let token = value as? String else { return }
+            service.receiveFCMToken(token)
+        }
         observe("RMBAPNSToken") { service, value in
             guard let token = value as? Data, !token.isEmpty else { return }
             service.receiveAPNSToken(token)

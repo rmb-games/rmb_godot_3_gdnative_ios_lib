@@ -50,8 +50,16 @@ static godot_variant variant(id value, int depth) {
         gd->godot_pool_byte_array_new(&array);
         if (bytes.length) {
             gd->godot_pool_byte_array_resize(&array, (godot_int)bytes.length);
-            godot_pool_byte_array_write_access *access = gd->godot_pool_byte_array_write(&array);
-            memcpy(gd->godot_pool_byte_array_write_access_ptr(access), bytes.bytes, bytes.length);
+            godot_pool_byte_array_write_access *access =
+                gd->godot_pool_byte_array_size(&array) == bytes.length ? gd->godot_pool_byte_array_write(&array) : NULL;
+            uint8_t *destination = access ? gd->godot_pool_byte_array_write_access_ptr(access) : NULL;
+            if (!destination) {
+                if (access) gd->godot_pool_byte_array_write_access_destroy(access);
+                gd->godot_pool_byte_array_destroy(&array);
+                gd->godot_variant_new_nil(&result);
+                return result;
+            }
+            memcpy(destination, bytes.bytes, bytes.length);
             gd->godot_pool_byte_array_write_access_destroy(access);
         }
         gd->godot_variant_new_pool_byte_array(&result, &array);
@@ -66,7 +74,7 @@ static id foundation(const godot_variant *value, int depth) {
     if (depth > 32) return NSNull.null;
     switch (gd->godot_variant_get_type(value)) {
         case GODOT_VARIANT_TYPE_NIL: return NSNull.null;
-        case GODOT_VARIANT_TYPE_BOOL: return @(gd->godot_variant_as_bool(value) != 0);
+        case GODOT_VARIANT_TYPE_BOOL: return @(gd->godot_variant_as_bool(value));
         case GODOT_VARIANT_TYPE_INT: return @(gd->godot_variant_as_int(value));
         case GODOT_VARIANT_TYPE_REAL: return @(gd->godot_variant_as_real(value));
         case GODOT_VARIANT_TYPE_VECTOR2: {

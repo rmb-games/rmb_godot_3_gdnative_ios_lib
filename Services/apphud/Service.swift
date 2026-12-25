@@ -13,6 +13,7 @@ final class ApphudService: NSObject {
     private let emit: (String, [Any]) -> Void
     private var closed = false
     private var session: UUID?
+    private var registrationTimeout: Task<Void, Never>?
     private var products: [String: ApphudProduct] = [:]
 
     @objc(initWithEmit:)
@@ -67,6 +68,8 @@ final class ApphudService: NSObject {
     }
 
     private func clearSession() {
+        registrationTimeout?.cancel()
+        registrationTimeout = nil
         session = nil
         products.removeAll()
     }
@@ -89,9 +92,18 @@ final class ApphudService: NSObject {
         Task { @MainActor [weak self] in
             await pendingLogout?.value
             guard self?.session == token else { return }
+            // Apphud's registration callback reports success only.
+            self?.registrationTimeout = Task { @MainActor [weak self] in
+                try? await Task.sleep(nanoseconds: 60_000_000_000)
+                guard !Task.isCancelled, let self, self.session == token else { return }
+                self.clearSession()
+                self.emit("operation_failed", [manual ? "start_manually" : "start", "Registration timed out."])
+            }
             let registered: (ApphudUser) -> Void = { [weak self] _ in
                 Task { @MainActor [weak self] in
-                    guard let self, self.session == token else { return }
+                    guard let self, self.session == token, let timeout = self.registrationTimeout else { return }
+                    timeout.cancel()
+                    self.registrationTimeout = nil
                     self.syncIdentity()
                     self.emit("connected", [])
                 }

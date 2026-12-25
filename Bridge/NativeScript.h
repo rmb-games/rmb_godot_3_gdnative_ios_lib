@@ -15,7 +15,7 @@ static NSDictionary *contract;
 
 @interface RMB_INSTANCE : NSObject
 @property(nonatomic, strong) RMB_SERVICE *service;
-@property(nonatomic, assign) godot_object *owner;
+@property(atomic, assign) godot_object *owner;
 @end
 @implementation RMB_INSTANCE
 @end
@@ -73,10 +73,16 @@ static BOOL tryCall(godot_variant **argv) {
     godot_array args = gd->godot_variant_as_array(argv[2]);
     int count = gd->godot_array_size(&args);
     const godot_variant **values = count ? calloc((size_t)count, sizeof(*values)) : NULL;
+    godot_variant *snapshot = count ? calloc((size_t)count, sizeof(*snapshot)) : NULL;
+    int copied = 0;
     BOOL ok = NO;
     @try {
-        if ((!count || values) && gd->godot_variant_has_method(argv[0], &method)) {
-            for (int i = 0; i < count; ++i) values[i] = gd->godot_array_operator_index_const(&args, i);
+        if ((!count || (values && snapshot)) && gd->godot_variant_has_method(argv[0], &method)) {
+            // The called method can resize its caller's original array.
+            for (; copied < count; ++copied) {
+                snapshot[copied] = gd->godot_array_get(&args, copied);
+                values[copied] = &snapshot[copied];
+            }
             godot_variant_call_error error = {0};
             godot_variant ret = gd->godot_variant_call(argv[0], &method, values, count, &error);
             gd->godot_variant_destroy(&ret);
@@ -85,6 +91,8 @@ static BOOL tryCall(godot_variant **argv) {
     } @catch (NSException *exception) {
         ok = NO;
     }
+    for (int i = 0; i < copied; ++i) gd->godot_variant_destroy(&snapshot[i]);
+    free(snapshot);
     free(values);
     gd->godot_array_destroy(&args);
     gd->godot_string_destroy(&method);

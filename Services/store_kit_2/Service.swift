@@ -51,7 +51,11 @@ final class StoreService: NSObject {
             deferredSKU = ""
             promotedSKUToReplay = ""
         case "get_purchase_deferred": return deferredSKU
-        case "get_screen_orientation": return 3 // Legacy landscape-left value.
+        case "get_screen_orientation":
+            let scene = UIApplication.shared.connectedScenes.first {
+                $0 is UIWindowScene && $0.activationState == .foregroundActive
+            } as? UIWindowScene
+            return scene?.interfaceOrientation.rawValue ?? 3
         case "set_finished_transaction": Self.autoFinish = (args[0] as? NSNumber)?.boolValue ?? false
         case "show_manage_subscriptions": presentSubscriptions()
         case "consume": consume(args[0] as? String ?? "")
