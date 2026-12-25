@@ -1,0 +1,19 @@
+{
+  "class": "FirebaseCloudMessaging",
+  "methods": {
+    "get_message": 0,
+    "get_token": 0,
+    "setup": 0,
+    "is_configured": 0,
+    "is_setup": 0,
+    "push_local": 2,
+    "push_local_badge": [1, 2],
+    "get_notification_capabilities": 0
+  },
+  "signals": {
+    "token": [],
+    "message": [],
+    "tapped_message": [["TITLE", "string"]],
+    "operation_failed": [["operation", "string"], ["error", "string"]]
+  }
+}

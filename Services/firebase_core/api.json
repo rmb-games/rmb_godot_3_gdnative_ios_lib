@@ -1,0 +1,14 @@
+{
+  "class": "GodotFirebaseCore",
+  "methods": {
+    "auth_from_game_center": 0,
+    "sign_out": 0,
+    "get_status_auth": 0,
+    "is_configured": 0
+  },
+  "signals": {
+    "operation_failed": [["operation", "string"], ["error", "string"]],
+    "auth_from_game_center_completed": [["uuid", "string"], ["err_code", "int"], ["error", "string"]],
+    "sign_out": []
+  }
+}

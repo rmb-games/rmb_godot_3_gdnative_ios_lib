@@ -1,0 +1,12 @@
+{
+  "class": "FirebaseAnalytics",
+  "methods": {
+    "setUserProperty": 2,
+    "setUserId": 1,
+    "logEvent": 2,
+    "is_configured": 0
+  },
+  "signals": {
+    "operation_failed": [["operation", "string"], ["error", "string"]]
+  }
+}
