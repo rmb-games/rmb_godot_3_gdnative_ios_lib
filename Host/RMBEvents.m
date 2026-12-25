@@ -18,13 +18,15 @@ static NSMutableSet<NSString *> *ready;
 static NSMutableArray<NSNotification *> *pending;
 static NSNotification *registration;
 static NSURL *pendingURL;
+static BOOL handlesURLs;
+static BOOL handlesMessaging;
 
 static void post(NSString *name, id value) {
     [NSNotificationCenter.defaultCenter postNotificationName:name object:value];
 }
 
 + (void)openURL:(NSURL *)url {
-    if (!url.absoluteString.length) return;
+    if (!handlesURLs || !url.absoluteString.length) return;
     if ([ready containsObject:@"GodotAppleEvent"]) post(@"RMBOpenURL", url);
     else pendingURL = url;
 }
@@ -40,6 +42,7 @@ static void post(NSString *name, id value) {
 }
 
 + (void)message:(NSString *)name value:(NSDictionary *)message {
+    if (!handlesMessaging) return;
     if ([ready containsObject:@"FirebaseCloudMessaging"]) {
         post(name, message);
     } else {
@@ -63,7 +66,8 @@ static void post(NSString *name, id value) {
     }
     BOOL cloud = [name isEqualToString:@"FirebaseCloudMessaging"];
     if (registration && (cloud || [name isEqualToString:@"APN"])) {
-        [NSNotificationCenter.defaultCenter postNotification:registration];
+        NSString *channel = [registration.name stringByAppendingFormat:@".%@", name];
+        post(channel, registration.object);
     }
     if (cloud) {
         NSArray *messages = [pending copy];
@@ -76,7 +80,8 @@ static void post(NSString *name, id value) {
 
 - (BOOL)application:(UIApplication *)application openURL:(NSURL *)url options:(NSDictionary *)options {
     [RMBEvents openURL:url];
-    return YES;
+    // Godot stops walking its service list after the first YES. Preserve other URL handlers.
+    return NO;
 }
 
 - (BOOL)handleActivity:(NSUserActivity *)activity {
@@ -92,7 +97,7 @@ static void post(NSString *name, id value) {
 
 - (BOOL)application:(UIApplication *)app continueUserActivity:(NSUserActivity *)activity
         restorationHandler:(void (^)(NSArray<id<UIUserActivityRestoring>> *))handler {
-    return [self handleActivity:activity];
+    return handlesURLs && [self handleActivity:activity];
 }
 
 - (void)scene:(UIScene *)scene willConnectToSession:(UISceneSession *)session
@@ -127,7 +132,7 @@ static void post(NSString *name, id value) {
 
 - (BOOL)application:(UIApplication *)app didFinishLaunchingWithOptions:(NSDictionary *)options {
     UNUserNotificationCenter *center = UNUserNotificationCenter.currentNotificationCenter;
-    if (!center.delegate) center.delegate = self;
+    if (handlesMessaging && !center.delegate) center.delegate = self;
     return YES;
 }
 
@@ -157,6 +162,9 @@ static void installIfMissing(Class target, SEL selector) {
 __attribute__((constructor)) static void installEvents(void) {
     @autoreleasepool {
         events = [RMBEvents new];
+        handlesURLs = NSClassFromString(@"RMB_apple_event") != Nil;
+        handlesMessaging = NSClassFromString(@"RMB_firebase_cloud_message") != Nil;
+        BOOL handlesAPNs = handlesMessaging || NSClassFromString(@"RMB_apn") != Nil;
         ready = [NSMutableSet set];
         pending = [NSMutableArray array];
         NSNotificationCenter *nc = NSNotificationCenter.defaultCenter;
@@ -166,14 +174,20 @@ __attribute__((constructor)) static void installEvents(void) {
         Class<RMBRegistry> scene = (Class<RMBRegistry>)NSClassFromString(@"SceneDelegate");
         if ([(Class)app respondsToSelector:@selector(addService:)]) {
             [app addService:events];
-            installIfMissing(app, @selector(application:didRegisterForRemoteNotificationsWithDeviceToken:));
-            installIfMissing(app, @selector(application:didFailToRegisterForRemoteNotificationsWithError:));
-            installIfMissing(app, @selector(application:didReceiveRemoteNotification:fetchCompletionHandler:));
+            if (handlesAPNs) {
+                installIfMissing(app, @selector(application:didRegisterForRemoteNotificationsWithDeviceToken:));
+                installIfMissing(app, @selector(application:didFailToRegisterForRemoteNotificationsWithError:));
+            }
+            if (handlesMessaging) {
+                installIfMissing(app, @selector(application:didReceiveRemoteNotification:fetchCompletionHandler:));
+            }
         }
         if ([(Class)scene respondsToSelector:@selector(addService:)]) {
             [scene addService:events];
-            installIfMissing(scene, @selector(scene:openURLContexts:));
-            installIfMissing(scene, @selector(scene:continueUserActivity:));
+            if (handlesURLs) {
+                installIfMissing(scene, @selector(scene:openURLContexts:));
+                installIfMissing(scene, @selector(scene:continueUserActivity:));
+            }
         }
     }
 }

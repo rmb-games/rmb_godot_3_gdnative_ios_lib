@@ -11,6 +11,7 @@ final class APNService: NSObject {
     private var requestedAuthorization = false
     private var registrationInProgress = false
     private var registered = false
+    private var lastToken: Data?
 
     @objc(initWithEmit:)
     init(emit: @escaping (String, [Any]) -> Void) {
@@ -21,6 +22,12 @@ final class APNService: NSObject {
         )
         NotificationCenter.default.addObserver(
             self, selector: #selector(receiveRegistrationError(_:)), name: Self.errorNotification, object: nil
+        )
+        NotificationCenter.default.addObserver(
+            self, selector: #selector(receiveToken(_:)), name: Notification.Name("RMBAPNSToken.APN"), object: nil
+        )
+        NotificationCenter.default.addObserver(
+            self, selector: #selector(receiveRegistrationError(_:)), name: Notification.Name("RMBAPNSError.APN"), object: nil
         )
     }
 
@@ -46,8 +53,7 @@ final class APNService: NSObject {
 
     @objc func close() {
         emit = nil
-        NotificationCenter.default.removeObserver(self, name: Self.tokenNotification, object: nil)
-        NotificationCenter.default.removeObserver(self, name: Self.errorNotification, object: nil)
+        NotificationCenter.default.removeObserver(self)
     }
 
     private func register(_ flags: Int) {
@@ -93,6 +99,8 @@ final class APNService: NSObject {
         guard let emit, let data = notification.object as? Data else { return }
         registrationInProgress = false
         registered = true
+        guard data != lastToken else { return }
+        lastToken = data
         let token = data.map { String(format: "%02X", $0) }.joined()
         emit("device_address_changed", [token])
     }
@@ -101,6 +109,7 @@ final class APNService: NSObject {
         guard let emit, let error = notification.object as? Error else { return }
         registrationInProgress = false
         registered = false
+        lastToken = nil
         emit("registration_failed", [error.localizedDescription])
     }
 }

@@ -4,6 +4,7 @@ import argparse
 import hashlib
 import json
 from pathlib import Path
+import plistlib
 import re
 import shutil
 import subprocess
@@ -139,9 +140,15 @@ def prepare(work, dist, headers):
     refs = ",\n".join(f"    rmb_{lib}_{s}" for lib in LIBS for s in SYMBOLS)
     write(work / "link.m", calls + "void (*volatile entries[])(void *) = {\n" + refs +
           "\n};\nint main(void) { return entries[0] == 0; }\n")
+    write(work / "LinkSwift.swift", "import Foundation\n")
+    # Match the two symbols supplied by the stock Godot iOS template at final link.
+    write(work / "Registry.cpp", "void register_dynamic_symbol(char *, void *) {}\n"
+          "void add_ios_init_callback(void (*callback)()) { callback(); }\n")
     targets["LinkCheck"] = {
         "platform": "iOS", "type": "application",
-        "sources": [{"path": "link.m"}, {"path": str(ROOT / "Host")}],
+        "sources": [{"path": filename} for filename in
+                    ("link.m", "LinkSwift.swift", "Registry.cpp", str(ROOT / "Host"),
+                     str(dist / "host/registration"))],
         "settings": {"GENERATE_INFOPLIST_FILE": "YES", "PRODUCT_BUNDLE_IDENTIFIER": "org.rmb.linkcheck",
                      "OTHER_LDFLAGS": "$(inherited) -ObjC", "DEAD_CODE_STRIPPING": "NO"},
         "dependencies": [{"target": lib} for lib in LIBS] +
@@ -156,6 +163,34 @@ def prepare(work, dist, headers):
           f'{sum(len(c["signals"]) for c in contracts.values())} signals', flush=True)
 
 
+def check_package(work, dist, lib, archives):
+    bundle = dist / "xcframeworks" / f"{lib}.xcframework"
+    slices = plistlib.loads((bundle / "Info.plist").read_bytes())["AvailableLibraries"]
+    variants = {entry.get("SupportedPlatformVariant", "device"): entry for entry in slices}
+    if len(slices) != 2 or set(variants) != {"device", "simulator"}:
+        raise ValueError(f"Incorrect platform variants: {lib}")
+    for (platform, sdk), archive in zip([("device", "iphoneos"), ("simulator", "iphonesimulator")], archives):
+        entry = variants[platform]
+        binary = bundle / entry["LibraryIdentifier"] / entry["LibraryPath"]
+        if (entry["SupportedArchitectures"] != ["arm64"] or entry["SupportedPlatform"] != "ios"
+                or binary.read_bytes() != archive.read_bytes()):
+            raise ValueError(f"Incorrect archive in {lib} ({platform})")
+        # Attribution is usable on its own. Prove that its packaged slice does not
+        # depend on any other plugin, Swift package or Godot engine source.
+        if lib == "ad_service":
+            target = "arm64-apple-ios" + META["ios"]["deployment_target"]
+            if platform == "simulator":
+                target += "-simulator"
+            sysroot = run("xcrun", "--sdk", sdk, "--show-sdk-path", capture=True).strip()
+            write(work / "standalone.cpp", '#include "Registry.cpp"\n'
+                  f'#include "{dist}/host/registration/ad_service.cpp"\nint main() {{ return 0; }}\n')
+            run("xcrun", "clang++", "-target", target, "-isysroot", sysroot, "-c",
+                "standalone.cpp", "-o", "standalone.o", cwd=work)
+            run("xcrun", "swiftc", "-target", target, "-sdk", sysroot, "-parse-as-library",
+                "LinkSwift.swift", "standalone.o", binary, "-Xlinker", "-ObjC", "-framework",
+                "AdServices", "-framework", "CoreFoundation", "-o", "standalone-" + sdk, cwd=work)
+
+
 def build(work, dist, headers):
     revision = META["compatibility"]["headers"]
     if not headers.exists():
@@ -166,7 +201,8 @@ def build(work, dist, headers):
     run("xcodegen", "generate", "--spec", "project.json", cwd=work)
     products = {}
     for sdk, destination in (("iphoneos", "iOS"), ("iphonesimulator", "iOS Simulator")):
-        run("xcodebuild", "-quiet", "-project", "RMB.xcodeproj", "-scheme", "RMB",
+        run("xcodebuild", "-quiet", "-IDEBuildingContinueBuildingAfterErrors=YES",
+            "-project", "RMB.xcodeproj", "-scheme", "RMB",
             "-configuration", "Release", "-destination", f"generic/platform={destination}",
             "-derivedDataPath", work / "DerivedData", "CODE_SIGNING_ALLOWED=NO",
             "ONLY_ACTIVE_ARCH=NO", "ARCHS=arm64", "build", cwd=work)
@@ -183,6 +219,7 @@ def build(work, dist, headers):
         shutil.copy2(archives[0], dist / "godot/bin/rmb_ios" / lib)
         run("xcodebuild", "-create-xcframework", "-library", archives[0], "-library", archives[1],
             "-output", dist / "xcframeworks" / f"{lib}.xcframework")
+        check_package(work, dist, lib, archives)
     lock = work / "RMB.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved"
     if lock.is_file():
         shutil.copy2(lock, dist)
@@ -206,7 +243,9 @@ if __name__ == "__main__":
     dist = args.output.resolve()
     if dist.exists() and any(dist.iterdir()):
         parser.error("Choose an empty output directory")
-    prepare(work, dist, headers)
+    staged = work / "package"
+    prepare(work, staged, headers)
     if not args.prepare_only:
-        build(work, dist, headers)
+        build(work, staged, headers)
+    shutil.copytree(staged, dist, dirs_exist_ok=True)
     print(f"Generated files: {work}\nDistribution: {dist}")

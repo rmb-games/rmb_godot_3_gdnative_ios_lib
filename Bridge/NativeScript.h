@@ -15,18 +15,22 @@ static NSDictionary *contract;
 
 @interface RMB_INSTANCE : NSObject
 @property(nonatomic, strong) RMB_SERVICE *service;
+@property(nonatomic, copy) NSString *className;
 @property(atomic, assign) godot_object *owner;
 @end
 @implementation RMB_INSTANCE
 @end
 
 static void deliver(RMB_INSTANCE *instance, NSString *signal, NSArray *items) {
-    if (!gd || !instance.owner || !contract[@"signals"][signal] ||
+    if (!gd || !instance || !contract[@"signals"][signal] ||
         [contract[@"signals"][signal] count] != items.count || items.count > 8) return;
     // Keep the Reference alive even if the last GDScript owner drops it inside the callback.
     godot_variant target, arguments[9];
     const godot_variant *pointers[9];
-    gd->godot_variant_new_object(&target, instance.owner);
+    @synchronized (instance) {
+        if (!instance.owner) return;
+        gd->godot_variant_new_object(&target, instance.owner);
+    }
     for (NSUInteger i = 0; i <= items.count; ++i) {
         arguments[i] = variant(i ? items[i - 1] : signal, 0);
         pointers[i] = &arguments[i];
@@ -42,21 +46,22 @@ static void deliver(RMB_INSTANCE *instance, NSString *signal, NSArray *items) {
 static void *create(godot_object *owner, void *unused) {
     if (!NSThread.isMainThread) return NULL;
     RMB_INSTANCE *instance = [RMB_INSTANCE new];
+    instance.className = contract[@"class"];
     instance.owner = owner;
     __weak RMB_INSTANCE *weakInstance = instance;
     instance.service = [[RMB_SERVICE alloc] initWithEmit:^(NSString *name, NSArray *values) {
         dispatch_async(dispatch_get_main_queue(), ^{ deliver(weakInstance, name, values); });
     }];
-    [NSNotificationCenter.defaultCenter postNotificationName:@"RMBServiceReady" object:contract[@"class"]];
+    [NSNotificationCenter.defaultCenter postNotificationName:@"RMBServiceReady" object:instance.className];
     return (__bridge_retained void *)instance;
 }
 
 static void destroy(godot_object *owner, void *unused, void *userdata) {
     RMB_INSTANCE *instance = (__bridge_transfer RMB_INSTANCE *)userdata;
     if (!instance) return;
-    instance.owner = NULL;
+    @synchronized (instance) { instance.owner = NULL; }
     void (^stop)(void) = ^{
-        [NSNotificationCenter.defaultCenter postNotificationName:@"RMBServiceClosed" object:contract[@"class"]];
+        [NSNotificationCenter.defaultCenter postNotificationName:@"RMBServiceClosed" object:instance.className];
         [instance.service close];
         instance.service = nil;
     };

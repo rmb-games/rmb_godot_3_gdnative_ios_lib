@@ -123,8 +123,8 @@ final class HapticsService: NSObject {
     }
 
     private func releaseEngine() {
-        engine?.stoppedHandler = nil
-        engine?.resetHandler = nil
+        engine?.stoppedHandler = { _ in }
+        engine?.resetHandler = {}
         try? player?.stop(atTime: CHHapticTimeImmediate)
         engine?.stop(completionHandler: nil)
         player = nil

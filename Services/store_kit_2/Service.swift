@@ -52,10 +52,18 @@ final class StoreService: NSObject {
             promotedSKUToReplay = ""
         case "get_purchase_deferred": return deferredSKU
         case "get_screen_orientation":
+            let orientation = UIDevice.current.orientation
+            if orientation != .unknown { return orientation.rawValue }
             let scene = UIApplication.shared.connectedScenes.first {
                 $0 is UIWindowScene && $0.activationState == .foregroundActive
             } as? UIWindowScene
-            return scene?.interfaceOrientation.rawValue ?? 3
+            switch scene?.interfaceOrientation {
+            case .landscapeLeft: return UIDeviceOrientation.landscapeRight.rawValue
+            case .landscapeRight: return UIDeviceOrientation.landscapeLeft.rawValue
+            case .portrait: return UIDeviceOrientation.portrait.rawValue
+            case .portraitUpsideDown: return UIDeviceOrientation.portraitUpsideDown.rawValue
+            default: return UIDeviceOrientation.landscapeLeft.rawValue
+            }
         case "set_finished_transaction": Self.autoFinish = (args[0] as? NSNumber)?.boolValue ?? false
         case "show_manage_subscriptions": presentSubscriptions()
         case "consume": consume(args[0] as? String ?? "")

@@ -12,6 +12,8 @@ final class CloudMessagingService: NSObject, MessagingDelegate {
     private var tokenRequest: Task<Void, Never>?
     private var token = ""
     private var message: [AnyHashable: Any] = [:]
+    private var pendingMessages: [[AnyHashable: Any]] = []
+    private var delivering = false
 
     @objc(initWithEmit:)
     init(emit: @escaping (String, [Any]) -> Void) {
@@ -24,13 +26,15 @@ final class CloudMessagingService: NSObject, MessagingDelegate {
             guard let token = value as? String else { return }
             service.receiveFCMToken(token)
         }
-        observe("RMBAPNSToken") { service, value in
-            guard let token = value as? Data, !token.isEmpty else { return }
-            service.receiveAPNSToken(token)
-        }
-        observe("RMBAPNSError") { service, value in
-            guard service.messaging != nil, let error = value as? Error else { return }
-            service.fail("apns_registration", error.localizedDescription)
+        for suffix in ["", ".FirebaseCloudMessaging"] {
+            observe("RMBAPNSToken" + suffix) { service, value in
+                guard let token = value as? Data, !token.isEmpty else { return }
+                service.receiveAPNSToken(token)
+            }
+            observe("RMBAPNSError" + suffix) { service, value in
+                guard service.messaging != nil, let error = value as? Error else { return }
+                service.fail("apns_registration", error.localizedDescription)
+            }
         }
         observe("RMBRemoteNotification") { service, value in
             guard let payload = value as? [AnyHashable: Any] else { return }
@@ -178,8 +182,22 @@ final class CloudMessagingService: NSObject, MessagingDelegate {
            Bundle.main.object(forInfoDictionaryKey: "FirebaseAppDelegateProxyEnabled") as? Bool == false {
             messaging?.appDidReceiveMessage(payload)
         }
-        message = payload
+        if pendingMessages.count == 64 { pendingMessages.removeFirst() }
+        pendingMessages.append(payload)
+        if !delivering { deliverNextMessage() }
+    }
+
+    private func deliverNextMessage() {
+        guard emit != nil, !pendingMessages.isEmpty else {
+            delivering = false
+            return
+        }
+        delivering = true
+        message = pendingMessages.removeFirst()
         emit?("message", [])
+        // The bridge enqueues the zero-argument signal on this same serial queue.
+        // Keep get_message() stable through its synchronous Godot listeners.
+        DispatchQueue.main.async { [weak self] in self?.deliverNextMessage() }
     }
 
     private func schedule(
@@ -214,5 +232,6 @@ final class CloudMessagingService: NSObject, MessagingDelegate {
         apnsToken = nil
         token = ""
         message = [:]
+        pendingMessages.removeAll()
     }
 }
