@@ -1,0 +1,13 @@
+{
+  "class": "Spotlight",
+  "methods": {
+    "set_search_item": 1,
+    "begin_index_batch": 0,
+    "end_index_batch": 0,
+    "fetch_indexed": 0,
+    "is_supported": 0
+  },
+  "signals": {
+    "failed": [["operation", "string"], ["error", "string"]]
+  }
+}

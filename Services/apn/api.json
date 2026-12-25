@@ -1,0 +1,28 @@
+{
+  "class": "APN",
+  "methods": {
+    "register_push_notifications": 1,
+    "set_badge_number": 1,
+    "get_badge_number": 0
+  },
+  "signals": {
+    "device_address_changed": [["id", "string"]],
+    "authorization_completed": [["granted", "bool"]],
+    "registration_failed": [["error", "string"]],
+    "operation_failed": [["operation", "string"], ["error", "string"]]
+  },
+  "properties": {
+    "badge_number": {
+      "type": "int",
+      "get": "get_badge_number",
+      "set": "set_badge_number"
+    }
+  },
+  "constants": {
+    "PUSH_ALERT": 1,
+    "PUSH_BADGE": 2,
+    "PUSH_SOUND": 4,
+    "PUSH_SETTINGS": 8,
+    "PUSH_DEFAULT": 7
+  }
+}
