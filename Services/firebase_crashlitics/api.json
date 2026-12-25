@@ -1,0 +1,11 @@
+{
+  "class": "GodotFirebaseCrashlytics",
+  "methods": {
+    "is_configured": 0,
+    "log": 1,
+    "set_custom_value": 2,
+    "try_call": 3,
+    "setup_print_handler": 0
+  },
+  "signals": {}
+}
