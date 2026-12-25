@@ -146,20 +146,24 @@ def prepare(work, dist, headers):
     # Match the two symbols supplied by the stock Godot iOS template at final link.
     write(work / "Registry.cpp", "void register_dynamic_symbol(char *, void *) {}\n"
           "void add_ios_init_callback(void (*callback)()) { callback(); }\n")
+    # Link the same thin archives that ship, without the intermediate Xcode targets.
+    archive_paths = " ".join(
+        f'"$(SRCROOT)/standalone/$(CONFIGURATION)$(EFFECTIVE_PLATFORM_NAME)/lib{lib}.a"'
+        for lib in LIBS)
     targets["LinkCheck"] = {
         "platform": "iOS", "type": "application",
         "sources": [{"path": filename} for filename in
                     ("link.m", "LinkSwift.swift", "Registry.cpp", str(ROOT / "Host"),
                      str(dist / "host/registration"))],
         "settings": {"GENERATE_INFOPLIST_FILE": "YES", "PRODUCT_BUNDLE_IDENTIFIER": "org.rmb.linkcheck",
-                     "OTHER_LDFLAGS": "$(inherited) -ObjC", "DEAD_CODE_STRIPPING": "NO"},
-        "dependencies": [{"target": lib} for lib in LIBS] +
-                        dependencies(p for products in PRODUCTS.values() for p in products),
+                     "OTHER_LDFLAGS": "$(inherited) -ObjC " + archive_paths, "DEAD_CODE_STRIPPING": "NO"},
+        "dependencies": dependencies(p for products in PRODUCTS.values() for p in products),
     }
     spec = {"name": "RMB", "packages": PACKAGES, "targets": targets,
             "settings": {"SWIFT_VERSION": "5.0", "CLANG_ENABLE_OBJC_ARC": "YES",
                          "IPHONEOS_DEPLOYMENT_TARGET": META["ios"]["deployment_target"]},
-            "schemes": {"RMB": {"build": {"targets": {"LinkCheck": "all"}}}}}
+            "schemes": {"Services": {"build": {"targets": {lib: "all" for lib in LIBS}}},
+                        "RMB": {"build": {"targets": {"LinkCheck": "all"}}}}}
     write(work / "project.json", json.dumps(spec, indent=2))
     print(f'{len(contracts)} libraries, {sum(len(c["methods"]) for c in contracts.values())} methods, '
           f'{sum(len(c["signals"]) for c in contracts.values())} signals', flush=True)
@@ -190,7 +194,28 @@ def check_package(work, dist, lib, archives):
                 "standalone.cpp", "-o", "standalone.o", cwd=work)
             run("xcrun", "swiftc", "-target", target, "-sdk", sysroot, "-parse-as-library",
                 "LinkSwift.swift", "standalone.o", binary, "-Xlinker", "-ObjC", "-framework",
-                "AdServices", "-framework", "CoreFoundation", "-o", "standalone-" + sdk, cwd=work)
+                "AdServices", "-framework", "CoreFoundation", "-lc++", "-o", "standalone-" + sdk, cwd=work)
+
+
+def archive_services(work, sdk):
+    # Xcode merges SwiftPM objects into static targets. Only the files compiled in
+    # the target's own Objects-normal directory belong to the redistributable plugin.
+    configuration = f"Release-{sdk}"
+    intermediates = work / "DerivedData/Build/Intermediates.noindex/RMB.build" / configuration
+    output = work / "standalone" / configuration
+    output.mkdir(parents=True)
+    for lib in LIBS:
+        objects = sorted((intermediates / f"{lib}.build/Objects-normal/arm64").glob("*.o"))
+        if len(objects) < 2:
+            raise ValueError(f"Missing Swift or Objective-C objects for {lib} ({sdk}): {objects}")
+        archive = output / f"lib{lib}.a"
+        run("xcrun", "libtool", "-static", "-o", archive, *objects)
+        actual = run("xcrun", "ar", "-t", archive, capture=True).splitlines()
+        members = [name for name in actual if not name.startswith("__.SYMDEF")]
+        if sorted(members) != sorted(obj.name for obj in objects):
+            raise ValueError(f"Unexpected archive members in {archive}: {members}")
+        print(f"{lib} ({sdk}): {members}", flush=True)
+    return output
 
 
 def build(work, dist, headers):
@@ -203,12 +228,13 @@ def build(work, dist, headers):
     run("xcodegen", "generate", "--spec", "project.json", cwd=work)
     products = {}
     for sdk, destination in (("iphoneos", "iOS"), ("iphonesimulator", "iOS Simulator")):
-        run("xcodebuild", "-quiet", "-IDEBuildingContinueBuildingAfterErrors=YES",
-            "-project", "RMB.xcodeproj", "-scheme", "RMB",
-            "-configuration", "Release", "-destination", f"generic/platform={destination}",
-            "-derivedDataPath", work / "DerivedData", "CODE_SIGNING_ALLOWED=NO",
-            "ONLY_ACTIVE_ARCH=NO", "ARCHS=arm64", "build", cwd=work)
-        products[sdk] = work / "DerivedData/Build/Products" / f"Release-{sdk}"
+        options = ["-quiet", "-project", "RMB.xcodeproj", "-configuration", "Release",
+                   "-destination", f"generic/platform={destination}",
+                   "-derivedDataPath", work / "DerivedData", "CODE_SIGNING_ALLOWED=NO",
+                   "ONLY_ACTIVE_ARCH=NO", "ARCHS=arm64"]
+        run("xcodebuild", "-scheme", "Services", *options, "build", cwd=work)
+        products[sdk] = archive_services(work, sdk)
+        run("xcodebuild", "-scheme", "RMB", *options, "build", cwd=work)
     (dist / "xcframeworks").mkdir(exist_ok=True)
     for lib in LIBS:
         archives = [folder / f"lib{lib}.a" for folder in products.values()]
