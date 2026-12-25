@@ -2,7 +2,7 @@ import ImageIO
 import UIKit
 import UniformTypeIdentifiers
 
-@MainActor
+// UIActivityItemSource has nonisolated requirements. Only return immutable values here.
 private final class ShareItem: NSObject, UIActivityItemSource {
     private let value: Any
     private let subject: String
@@ -79,7 +79,7 @@ final class ShareService: NSObject {
                     self.emit?("failed", [method, "Invalid or oversized PNG."])
                     return
                 }
-                self.present(method, title: title, subject: subject, text: text, image: image)
+                self.present(method, title: title, subject: subject, text: text, image: UIImage(cgImage: image))
             }
         }
         return nil
@@ -99,7 +99,7 @@ final class ShareService: NSObject {
         return data
     }
 
-    private nonisolated static func decodePNG(_ data: Data) -> UIImage? {
+    private nonisolated static func decodePNG(_ data: Data) -> CGImage? {
         guard let source = CGImageSourceCreateWithData(data as CFData, nil),
               CGImageSourceGetType(source) as String? == UTType.png.identifier,
               CGImageSourceGetCount(source) == 1,
@@ -110,7 +110,7 @@ final class ShareService: NSObject {
         let options = [kCGImageSourceShouldCacheImmediately: true] as CFDictionary
         guard let image = CGImageSourceCreateImageAtIndex(source, 0, options),
               CGImageSourceGetStatusAtIndex(source, 0) == .statusComplete else { return nil }
-        return UIImage(cgImage: image)
+        return image
     }
 
     private func present(_ method: String, title: String, subject: String, text: String, image: UIImage?) {
